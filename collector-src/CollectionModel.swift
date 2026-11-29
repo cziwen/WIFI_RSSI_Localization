@@ -30,11 +30,15 @@ struct SampleStore {
 
     struct StoredScan: Decodable {
         let pointId: String
+        let sessionId: String?
+        let scanStartedAtMs: Int64?
         let scanEndedAtMs: Int64?
         let accessPoints: [AccessPoint]
 
         private enum CodingKeys: String, CodingKey {
             case pointId = "point_id"
+            case sessionId = "session_id"
+            case scanStartedAtMs = "scan_started_at_ms"
             case scanEndedAtMs = "scan_ended_at_ms"
             case accessPoints = "access_points"
         }
@@ -162,6 +166,11 @@ final class CollectionModel: NSObject, ObservableObject, CLLocationManagerDelega
     @Published private(set) var pendingScanCount = 0
     /// Also treat a 5 GHz / all-band disagreement as unsure.
     @Published var requireBandAgreement = false
+    @Published var useDTW = false {
+        didSet {
+            if oldValue != useDTW { localizationFix = nil }
+        }
+    }
 
     private let scanner = WiFiScanner()
     private let store = SampleStore()
@@ -329,7 +338,7 @@ final class CollectionModel: NSObject, ObservableObject, CLLocationManagerDelega
         }
     }
 
-    /// One request = 1…maxScans scans. Rescan while unsure, then publish the fix and start a new request.
+    /// Each request keeps its own scans. DTW needs the full three-frame sequence.
     private func locate(with scan: WiFiScan) {
         guard let model = training else { return }
         guard scan.hasBSSID else {
@@ -347,17 +356,28 @@ final class CollectionModel: NSObject, ObservableObject, CLLocationManagerDelega
         }
         lastLocalizationReadings = readings
         pendingScans.append(scan)
-        let prediction = model.predict(scans: pendingScans.map(\.accessPoints))
-        message = prediction == nil ? "与指纹库重合的接入点太少。" : nil
-        guard WiFiKNN.isFinished(prediction, scanCount: pendingScans.count,
-                                 requireAgreement: requireBandAgreement) else {
-            pendingPrediction = prediction
-            return
+        let scans = pendingScans.map(\.accessPoints)
+        let prediction: KNNPrediction?
+        if useDTW {
+            guard scans.count == WiFiKNN.sequenceLength else {
+                message = nil
+                return
+            }
+            prediction = model.predict(scans: scans, alignment: .dtw) ?? model.predict(scans: scans)
+        } else {
+            prediction = model.predict(scans: scans)
+            guard WiFiKNN.isFinished(prediction, scanCount: scans.count,
+                                     requireAgreement: requireBandAgreement) else {
+                message = prediction == nil ? "与指纹库重合的接入点太少。" : nil
+                pendingPrediction = prediction
+                return
+            }
         }
+        message = prediction == nil ? "与指纹库重合的接入点太少。" : nil
         if let prediction {
             localizationFix = LocalizationFix(prediction: prediction, time: scan.endedAt)
         }
-        logTrial(prediction, unsure: prediction?.isConfident(requireAgreement: requireBandAgreement) != true)
+        logTrial(prediction)
         pendingScans = []
         pendingPrediction = nil
         if truthPoint != nil, loggedTrials >= Self.trialsPerPoint {
@@ -366,7 +386,7 @@ final class CollectionModel: NSObject, ObservableObject, CLLocationManagerDelega
         }
     }
 
-    private func logTrial(_ prediction: KNNPrediction?, unsure: Bool) {
+    private func logTrial(_ prediction: KNNPrediction?) {
         guard let truthPoint, let first = pendingScans.first, let last = pendingScans.last else { return }
         func ms(_ date: Date) -> Int64 { Int64((date.timeIntervalSince1970 * 1000).rounded()) }
         let trial = LiveTrial(
@@ -374,8 +394,10 @@ final class CollectionModel: NSObject, ObservableObject, CLLocationManagerDelega
             correct: prediction?.point == truthPoint, ratio: prediction?.ratio,
             band: prediction?.band.rawValue, scanCount: pendingScans.count,
             threshold: WiFiKNN.confidenceThreshold,
-            bandAgreementRequired: requireBandAgreement, bandsAgree: prediction?.bandsAgree,
-            unsure: unsure,
+            bandAgreementRequired: !useDTW && requireBandAgreement, bandsAgree: prediction?.bandsAgree,
+            unsure: prediction?.isConfident(requireAgreement: !useDTW && requireBandAgreement) != true,
+            requestedMethod: useDTW ? "dtw" : "adaptive",
+            matchingMethod: prediction.map { $0.usedDTW ? "dtw" : "average" },
             latencyS: last.endedAt.timeIntervalSince(first.startedAt),
             scans: pendingScans.map {
                 LiveTrial.Scan(startedAtMs: ms($0.startedAt), endedAtMs: ms($0.endedAt),
@@ -421,6 +443,8 @@ final class CollectionModel: NSObject, ObservableObject, CLLocationManagerDelega
         let bandsAgree: Bool?
         /// Still unsure after the last scan.
         let unsure: Bool
+        let requestedMethod: String
+        let matchingMethod: String?
         let latencyS: Double
         let scans: [Scan]
     }

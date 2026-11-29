@@ -107,3 +107,18 @@
 - Self-update makes things worse: P7 scans get saved as P5, so P7 stays wrong and a new P6 → P5 error appears. User confirmation is what makes updating safe.
 - Combining both gives no gain over confirm-and-update alone and doubles the prompts.
 - **Decision:** confirm-and-update is not adopted, because the system should not ask the user. The app keeps only the band-agreement toggle (default off). Self-update without confirmation is unsafe on this data, so the library stays fixed.
+
+## Exp 6: Three-frame DTW + 1NN (2026-11-27)
+
+Local P1–P9 recordings were split by collection session in both directions. Each row tests the same sliding three-frame windows, with the main branch's 5 GHz preference and all-band fallback rules. Fixed alignment and DTW search the same reference windows. The DTW band allows a shift of one frame.
+
+| Method | Early → late | Late → early | Combined |
+|---|---:|---:|---:|
+| Single-frame 1NN (last frame) | 133/142 | 136/148 | 269/290 (92.8%) |
+| Three-frame RSSI average | 141/142 | 146/148 | 287/290 (99.0%) |
+| Fixed alignment + 1NN | 135/142 | 143/148 | 278/290 (95.9%) |
+| DTW + 1NN | 136/142 | 142/148 | 278/290 (95.9%) |
+
+All methods returned a prediction for every window. DTW alone corrected one window and fixed alignment alone corrected one. These overlapping windows are descriptive measurements from two sessions per point. The median first-to-last scan span was 36.0 s in the late sessions and 35.6 s in the early sessions. Live latency and accuracy have yet to be measured. The adaptive RSSI model remains the app default, with DTW available as an experimental mode.
+
+Reproduce with `./scripts/evaluate_dtw.sh`.

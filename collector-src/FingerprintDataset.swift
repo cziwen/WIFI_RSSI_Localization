@@ -36,6 +36,16 @@ struct Fingerprint: Hashable, Sendable {
 }
 
 struct FingerprintDataset {
+    struct Scan {
+        let point: GridPoint
+        let sample: SampleStore.StoredScan
+
+        var sessionID: String? {
+            guard let id = sample.sessionId, !id.isEmpty else { return nil }
+            return id
+        }
+    }
+
     let fingerprints: [Fingerprint]
     let ignoredCount: Int
     let duplicateCount: Int
@@ -43,26 +53,37 @@ struct FingerprintDataset {
     /// Last channel seen for each BSSID; used to tell 2.4 GHz (≤ 14) from 5 GHz.
     let channels: [String: Int]
 
-    init(directory: URL, collectMetadata: Bool = false) {
+    static func load(from directory: URL) -> (scans: [Scan], ignored: Int) {
         let files = SampleStore.scanFiles(in: directory)
         let decoder = JSONDecoder()
         let gridPoints = Dictionary(uniqueKeysWithValues: (0..<9).map { index in
             let point = GridPoint(index: index)
             return (point.name, point)
         })
+        let scans = files.compactMap { file -> Scan? in
+            guard let data = try? Data(contentsOf: file),
+                  let sample = try? decoder.decode(SampleStore.StoredScan.self, from: data),
+                  let point = gridPoints[sample.pointId] else { return nil }
+            return Scan(point: point, sample: sample)
+        }
+        return (scans, files.count - scans.count)
+    }
+
+    init(directory: URL, collectMetadata: Bool = false) {
+        let loaded = Self.load(from: directory)
+        self.init(scans: loaded.scans, unreadableCount: loaded.ignored, collectMetadata: collectMetadata)
+    }
+
+    init(scans: [Scan], unreadableCount: Int = 0, collectMetadata: Bool = false) {
         var fingerprints: [Fingerprint] = []
         var seen = Set<Fingerprint>()
-        var ignored = 0
+        var ignored = unreadableCount
+        var duplicates = 0
         var names: [String: String] = [:]
         var channels: [String: Int] = [:]
 
-        for file in files {
-            guard let data = try? Data(contentsOf: file),
-                  let sample = try? decoder.decode(SampleStore.StoredScan.self, from: data),
-                  let point = gridPoints[sample.pointId] else {
-                ignored += 1
-                continue
-            }
+        for scan in scans {
+            let sample = scan.sample
             let signals = Fingerprint.signals(from: sample.accessPoints)
             guard !signals.isEmpty else {
                 ignored += 1
@@ -84,12 +105,16 @@ struct FingerprintDataset {
                 }
             }
 
-            let fingerprint = Fingerprint(point: point, signals: signals)
-            if seen.insert(fingerprint).inserted { fingerprints.append(fingerprint) }
+            let fingerprint = Fingerprint(point: scan.point, signals: signals)
+            if seen.insert(fingerprint).inserted {
+                fingerprints.append(fingerprint)
+            } else {
+                duplicates += 1
+            }
         }
         self.fingerprints = fingerprints
         self.ignoredCount = ignored
-        duplicateCount = files.count - ignored - fingerprints.count
+        duplicateCount = duplicates
         networkNames = names
         self.channels = channels
     }

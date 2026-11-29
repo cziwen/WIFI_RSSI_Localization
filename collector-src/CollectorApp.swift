@@ -96,12 +96,14 @@ private struct CollectorView: View {
 
     private func localizationPanel(fix: LocalizationFix?, current: Bool) -> some View {
         VStack(alignment: .leading, spacing: 15) {
-            Label("自适应 \(WiFiKNN.neighborCount)-NN · 5 GHz 优先", systemImage: "location.viewfinder")
+            Label(model.useDTW ? "DTW + 1NN · 5 GHz 优先" : "自适应 \(WiFiKNN.neighborCount)-NN · 5 GHz 优先",
+                  systemImage: "location.viewfinder")
                 .font(.headline)
             if let training = model.training {
                 Text("\(WiFiKNN.featureFilter.rawValue) · \(training.featureCount) 个 AP（5 GHz \(training.fiveGHzCount) 个）")
                     .foregroundStyle(.secondary)
-                Text("r < τ = \(WiFiKNN.confidenceThreshold.formatted()) 即输出 · 否则再扫，最多 \(WiFiKNN.maxScans) 次")
+                Text(model.useDTW ? "每次收集 \(WiFiKNN.sequenceLength) 帧 · 请站定" :
+                     "r < τ = \(WiFiKNN.confidenceThreshold.formatted()) 即输出 · 否则再扫，最多 \(WiFiKNN.maxScans) 次")
                     .font(.caption).foregroundStyle(.secondary)
                 Text("指纹库 · \(training.sampleCount) 条指纹 · \(training.references.count) 个参考点")
                     .foregroundStyle(.secondary)
@@ -129,9 +131,15 @@ private struct CollectorView: View {
                 Text("r = \(r) · \(fix.prediction.band.rawValue) · 扫描 \(fix.prediction.scanCount) 次"
                      + (fix.prediction.bandsAgree ? "" : " · 双频不一致"))
                     .font(.caption.monospacedDigit())
+                if model.useDTW && !fix.prediction.usedDTW {
+                    Text("无有效 DTW 匹配，已使用 RSSI 平均分类")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
                 ForEach(fix.prediction.closest, id: \.point) { match in
                     let distance = sqrt(match.distance).formatted(.number.precision(.fractionLength(1)))
-                    Text("\(match.point.name) · 距离 \(distance) · 重合 \(match.overlap) 个 AP")
+                    let overlapLabel = fix.prediction.usedDTW ? "最少重合" : "重合"
+                    Text("\(match.point.name) · RSSI 距离 \(distance) · \(overlapLabel) \(match.overlap) 个 AP")
                         .font(.caption.monospacedDigit())
                         .foregroundStyle(.secondary)
                 }
@@ -148,7 +156,9 @@ private struct CollectorView: View {
                 let r = model.pendingPrediction.map {
                     $0.ratio.formatted(.number.precision(.fractionLength(2)))
                 } ?? "—"
-                Text("不确定（r = \(r)），再扫一次 · 已扫 \(model.pendingScanCount)/\(WiFiKNN.maxScans)")
+                Text(model.useDTW
+                     ? "等待 DTW 窗口 · 已扫 \(model.pendingScanCount)/\(WiFiKNN.sequenceLength)"
+                     : "不确定（r = \(r)），再扫一次 · 已扫 \(model.pendingScanCount)/\(WiFiKNN.maxScans)")
                     .font(.caption.monospacedDigit())
                     .foregroundStyle(.orange)
             }
@@ -165,9 +175,12 @@ private struct CollectorView: View {
             }
             Spacer()
             Divider()
-            Toggle("双频一致性检查（5 GHz 与全部频段结论不同时重扫）", isOn: $model.requireBandAgreement)
+            Toggle("使用 DTW + 1NN", isOn: $model.useDTW)
                 .font(.caption)
                 .disabled(model.isRunning)
+            Toggle("双频一致性检查（5 GHz 与全部频段结论不同时重扫）", isOn: $model.requireBandAgreement)
+                .font(.caption)
+                .disabled(model.isRunning || model.useDTW)
             Picker("实际点位", selection: $model.truthPoint) {
                 Text("不记录").tag(GridPoint?.none)
                 ForEach(0..<9) { index in
